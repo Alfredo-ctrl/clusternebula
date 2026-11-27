@@ -1,5 +1,12 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import {
+  parseCsv,
+  numericColumns,
+  buildPoints,
+  kmeans,
+  calculateMetrics
+} from "./clustering.js";
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -8,9 +15,10 @@ const state = {
   rows: [],
   numericColumns: [],
   points: [],
+  scales: [],
   clusters: [],
   centroids: [],
-  metrics: { inertia: 0, separation: 0, balance: 0, quality: 0 },
+  metrics: { inertia: 0, separation: 0, balance: 0, silhouette: 0 },
   spinning: true,
   report: ""
 };
@@ -29,7 +37,7 @@ const els = {
   resetCamera: $("#resetCameraButton"),
   spin: $("#spinToggle"),
   rowCount: $("#rowCount"),
-  quality: $("#qualityScore"),
+  silhouette: $("#silhouetteScore"),
   inertia: $("#inertiaValue"),
   separation: $("#separationValue"),
   balance: $("#balanceValue"),
@@ -147,177 +155,32 @@ function createEnvironment() {
   scene.add(starField);
 }
 
-function demoCsv() {
-  const rows = ["engagement,retention,latency,revenue,risk"];
-  const centers = [
-    [82, 76, 18, 64, 12],
-    [38, 42, 52, 28, 49],
-    [64, 34, 78, 52, 66],
-    [22, 82, 28, 18, 24]
-  ];
-
-  centers.forEach((center, cluster) => {
-    for (let index = 0; index < 34; index += 1) {
-      const values = center.map((value, axis) => {
-        const wave = Math.sin(index * 0.72 + axis + cluster) * 7;
-        const drift = Math.cos(index * 0.33 + cluster * 2) * 4;
-        return Math.max(1, Math.min(99, Math.round(value + wave + drift + (axis - 2) * cluster)));
-      });
-      rows.push(values.join(","));
-    }
-  });
-
-  return rows.join("\n");
-}
-
-function parseCsv(text) {
-  const lines = text.trim().split(/\r?\n/).filter(Boolean);
-  if (lines.length < 2) return [];
-  const headers = splitCsvLine(lines[0]).map((item) => item.trim());
-
-  return lines.slice(1).map((line, rowIndex) => {
-    const values = splitCsvLine(line);
-    const row = { __id: rowIndex + 1 };
-    headers.forEach((header, index) => {
-      const value = values[index]?.trim() ?? "";
-      const numeric = Number(value);
-      row[header] = Number.isFinite(numeric) && value !== "" ? numeric : value;
-    });
-    return row;
-  });
-}
-
-function splitCsvLine(line) {
-  const result = [];
-  let current = "";
-  let quoted = false;
-
-  for (const char of line) {
-    if (char === "\"") quoted = !quoted;
-    else if (char === "," && !quoted) {
-      result.push(current);
-      current = "";
-    } else current += char;
-  }
-
-  result.push(current);
-  return result;
-}
-
-function numericColumns(rows) {
-  if (!rows.length) return [];
-  return Object.keys(rows[0]).filter((key) => key !== "__id" && rows.every((row) => Number.isFinite(row[key])));
-}
-
 function populateAxes(columns) {
   [els.x, els.y, els.z].forEach((select, index) => {
-    select.innerHTML = columns.map((column) => `<option value="${column}">${column}</option>`).join("");
+    select.replaceChildren();
+    columns.forEach((column) => {
+      const option = document.createElement("option");
+      option.value = column;
+      option.textContent = column;
+      select.append(option);
+    });
     select.value = columns[Math.min(index, columns.length - 1)] || "";
   });
 }
 
-function normalize(values) {
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  return values.map((value) => ((value - min) / span - 0.5) * 10);
-}
-
-function buildPoints(rows, axes) {
-  const nx = normalize(rows.map((row) => row[axes[0]]));
-  const ny = normalize(rows.map((row) => row[axes[1]]));
-  const nz = normalize(rows.map((row) => row[axes[2]]));
-
-  return rows.map((row, index) => ({
-    row,
-    id: row.__id,
-    vector: [nx[index], ny[index], nz[index]],
-    raw: axes.map((axis) => row[axis])
-  }));
-}
-
-function distance(a, b) {
-  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-}
-
-function kmeans(points, k, iterations = 28) {
-  const vectors = points.map((point) => point.vector);
-  const centroids = initializeCentroids(vectors, k);
-  let clusters = new Array(vectors.length).fill(0);
-
-  for (let iteration = 0; iteration < iterations; iteration += 1) {
-    clusters = vectors.map((vector) => nearestCentroid(vector, centroids));
-    const next = centroids.map((centroid, clusterIndex) => {
-      const members = vectors.filter((_, index) => clusters[index] === clusterIndex);
-      if (!members.length) return centroid;
-      return [0, 1, 2].map((axis) => members.reduce((sum, vector) => sum + vector[axis], 0) / members.length);
-    });
-    centroids.splice(0, centroids.length, ...next);
-  }
-
-  return { clusters, centroids };
-}
-
-function initializeCentroids(vectors, k) {
-  const centroids = [vectors[0]];
-
-  while (centroids.length < k) {
-    let candidate = vectors[0];
-    let best = -1;
-
-    vectors.forEach((vector) => {
-      const nearest = Math.min(...centroids.map((centroid) => distance(vector, centroid)));
-      if (nearest > best) {
-        best = nearest;
-        candidate = vector;
-      }
-    });
-
-    centroids.push([...candidate]);
-  }
-
-  return centroids.map((centroid) => [...centroid]);
-}
-
-function nearestCentroid(vector, centroids) {
-  let bestIndex = 0;
-  let bestDistance = Infinity;
-
-  centroids.forEach((centroid, index) => {
-    const current = distance(vector, centroid);
-    if (current < bestDistance) {
-      bestDistance = current;
-      bestIndex = index;
-    }
-  });
-
-  return bestIndex;
-}
-
-function calculateMetrics(points, clusters, centroids) {
-  const distances = points.map((point, index) => distance(point.vector, centroids[clusters[index]]));
-  const inertia = distances.reduce((sum, item) => sum + item * item, 0);
-  const centroidDistances = [];
-
-  centroids.forEach((a, index) => {
-    centroids.slice(index + 1).forEach((b) => centroidDistances.push(distance(a, b)));
-  });
-
-  const separation = centroidDistances.length ? centroidDistances.reduce((sum, item) => sum + item, 0) / centroidDistances.length : 0;
-  const counts = centroids.map((_, clusterIndex) => clusters.filter((item) => item === clusterIndex).length);
-  const average = points.length / centroids.length;
-  const balance = Math.max(0, 1 - counts.reduce((sum, count) => sum + Math.abs(count - average), 0) / (points.length * 1.5));
-  const compactness = 1 / (1 + inertia / Math.max(1, points.length * 8));
-  const separationScore = Math.min(1, separation / 8);
-  const quality = Math.round((compactness * 0.45 + separationScore * 0.35 + balance * 0.2) * 100);
-
-  return { inertia, separation, balance, quality, counts };
+function disposeMesh(mesh) {
+  if (!mesh) return;
+  mesh.geometry?.dispose();
+  mesh.material?.dispose();
 }
 
 function updateScene() {
   if (pointMesh) root.remove(pointMesh);
   if (centroidMesh) root.remove(centroidMesh);
   if (haloMesh) root.remove(haloMesh);
+  disposeMesh(pointMesh);
+  disposeMesh(centroidMesh);
+  disposeMesh(haloMesh);
 
   const pointGeometry = new THREE.SphereGeometry(0.105, 16, 16);
   const pointMaterial = new THREE.MeshStandardMaterial({
@@ -389,22 +252,30 @@ function updateScene() {
 
 function renderUi() {
   els.rowCount.value = `${state.rows.length} rows`;
-  els.quality.value = `${state.metrics.quality}%`;
+  els.silhouette.value = state.metrics.silhouette.toFixed(2);
   els.inertia.textContent = state.metrics.inertia.toFixed(1);
   els.separation.textContent = state.metrics.separation.toFixed(2);
   els.balance.textContent = `${Math.round(state.metrics.balance * 100)}%`;
-  els.readoutStatus.textContent = state.metrics.quality >= 74 ? "clean" : state.metrics.quality >= 52 ? "usable" : "rough";
+  els.readoutStatus.textContent = state.metrics.silhouette >= 0.5 ? "clean" : state.metrics.silhouette >= 0.25 ? "usable" : "rough";
 
-  els.clusters.innerHTML = state.metrics.counts.map((count, index) => `
-    <li>
-      <i class="cluster-swatch" style="color:#${colors[index % colors.length].toString(16).padStart(6, "0")};background:currentColor"></i>
-      <div>
-        <strong>Cluster ${index + 1}</strong>
-        <span>${count} puntos</span>
-      </div>
-      <b>${Math.round((count / state.rows.length) * 100)}%</b>
-    </li>
-  `).join("");
+  els.clusters.replaceChildren();
+  state.metrics.counts.forEach((count, index) => {
+    const item = document.createElement("li");
+    const swatch = document.createElement("i");
+    swatch.className = "cluster-swatch";
+    swatch.style.color = `#${colors[index % colors.length].toString(16).padStart(6, "0")}`;
+    swatch.style.background = "currentColor";
+    const text = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = `Cluster ${index + 1}`;
+    const size = document.createElement("span");
+    size.textContent = `${count} points`;
+    text.append(name, size);
+    const share = document.createElement("b");
+    share.textContent = `${Math.round((count / state.rows.length) * 100)}%`;
+    item.append(swatch, text, share);
+    els.clusters.append(item);
+  });
 
   state.report = buildReport();
   els.report.textContent = state.report;
@@ -412,32 +283,38 @@ function renderUi() {
 
 function buildReport() {
   const axes = [els.x.value, els.y.value, els.z.value];
-  return [
+  const lines = [
     "# ClusterNebula Report",
     "",
     `Rows: ${state.rows.length}`,
     `Numeric columns: ${state.numericColumns.join(", ")}`,
     `Axes: ${axes.join(" / ")}`,
     `Clusters: ${state.centroids.length}`,
-    `Quality score: ${state.metrics.quality}%`,
+    `Silhouette score: ${state.metrics.silhouette.toFixed(3)} (1 = tight, separated clusters; 0 = overlapping)`,
     `Inertia: ${state.metrics.inertia.toFixed(2)}`,
     `Separation: ${state.metrics.separation.toFixed(2)}`,
     `Balance: ${Math.round(state.metrics.balance * 100)}%`,
     "",
-    "## Cluster Sizes",
-    ...state.metrics.counts.map((count, index) => `- Cluster ${index + 1}: ${count} rows`),
+    "## Clusters",
+    ...state.metrics.stats.map((stat) => {
+      const center = stat.center.map((value, i) => `${axes[i]} ${value.toFixed(2)}`).join(", ");
+      return `- Cluster ${stat.cluster}: ${stat.count} rows, center (${center}), mean distance to center ${stat.meanDistance.toFixed(2)}`;
+    }),
     "",
     "## Reading",
-    state.metrics.quality >= 74
-      ? "The selected variables produce visually separated and readable groups."
-      : "The selected variables are usable, but the clusters may need different axes or another k value.",
+    state.metrics.silhouette >= 0.5
+      ? "The clusters are fairly tight and separated on these axes."
+      : state.metrics.silhouette >= 0.25
+        ? "The clusters overlap somewhat; try different axes or another k value."
+        : "The clusters overlap a lot on these axes; the grouping is weak.",
     "",
     "## Suggested Next Steps",
-    "- Try a neighboring k value and compare balance.",
+    "- Try a neighboring k value and compare the silhouette score.",
     "- Swap one axis for another numeric feature.",
     "- Inspect outliers far from their centroid.",
     "- Use the report as a first-pass clustering note, not as final statistical proof."
-  ].join("\n");
+  ];
+  return lines.join("\n");
 }
 
 function analyze() {
@@ -457,25 +334,35 @@ function analyze() {
   }
 
   const axes = [els.x.value, els.y.value, els.z.value];
-  state.points = buildPoints(rows, axes);
+  const built = buildPoints(rows, axes);
+  state.points = built.points;
+  state.scales = built.scales;
   const result = kmeans(state.points, Number(els.k.value));
   state.clusters = result.clusters;
   state.centroids = result.centroids;
-  state.metrics = calculateMetrics(state.points, state.clusters, state.centroids);
+  state.metrics = calculateMetrics(state.points, state.clusters, state.centroids, axes, state.scales);
   updateScene();
   renderUi();
   toast("Analysis ready");
 }
 
-function loadDemo() {
-  els.csv.value = demoCsv();
+async function loadSample() {
+  try {
+    const response = await fetch("sample.csv");
+    if (!response.ok) throw new Error(`sample.csv: ${response.status}`);
+    els.csv.value = await response.text();
+  } catch {
+    toast("Could not load sample.csv — paste or upload a CSV.");
+    return false;
+  }
   const rows = parseCsv(els.csv.value);
   const columns = numericColumns(rows);
   populateAxes(columns);
-  els.x.value = "engagement";
-  els.y.value = "retention";
-  els.z.value = "latency";
+  els.x.value = "sepal_length";
+  els.y.value = "sepal_width";
+  els.z.value = "petal_length";
   analyze();
+  return true;
 }
 
 function resetCamera() {
@@ -516,12 +403,15 @@ function readHover() {
     hoveredIndex = hit.instanceId;
     const point = state.points[hoveredIndex];
     const axes = [els.x.value, els.y.value, els.z.value];
-    els.hover.innerHTML = `
-      <strong>Row ${point.id} - Cluster ${state.clusters[hoveredIndex] + 1}</strong>
-      <span>${axes[0]}: ${point.raw[0]}</span>
-      <span>${axes[1]}: ${point.raw[1]}</span>
-      <span>${axes[2]}: ${point.raw[2]}</span>
-    `;
+    els.hover.replaceChildren();
+    const title = document.createElement("strong");
+    title.textContent = `Row ${point.id} - Cluster ${state.clusters[hoveredIndex] + 1}`;
+    els.hover.append(title);
+    axes.forEach((axis, index) => {
+      const line = document.createElement("span");
+      line.textContent = `${axis}: ${point.raw[index]}`;
+      els.hover.append(line);
+    });
   }
 
   els.hover.hidden = false;
@@ -570,10 +460,11 @@ els.file.addEventListener("change", async () => {
   analyze();
 });
 
-els.demo.addEventListener("click", loadDemo);
-els.quickDemo.addEventListener("click", () => {
-  loadDemo();
-  toast("Demo refreshed");
+els.demo.addEventListener("click", loadSample);
+els.quickDemo.addEventListener("click", async () => {
+  // Toast only after the sample actually loaded; loadSample toasts
+  // the failure itself when the fetch fails.
+  if (await loadSample()) toast("Sample loaded");
 });
 els.analyze.addEventListener("click", analyze);
 els.resetCamera.addEventListener("click", resetCamera);
@@ -602,5 +493,5 @@ window.addEventListener("pointermove", updateHover);
 window.addEventListener("resize", resize);
 
 createEnvironment();
-loadDemo();
+loadSample();
 animate();
