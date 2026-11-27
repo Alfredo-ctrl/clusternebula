@@ -3,12 +3,15 @@
   "version": "1.0.0",
   "description": "A 3D browser lab for exploring CSV datasets with k-means clustering.",
   "private": true,
+  "author": "Alfredo Ramos Olivan",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "check": "node --check src/app.js"
+    "check": "node --check src/app.js && node --check src/clustering.js",
+    "test": "node --test"
   },
   "dependencies": {
     "three": "^0.184.0",
